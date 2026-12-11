@@ -105,8 +105,29 @@ alert types that sensor produces:
 Sensors on the same machine read their key from that file - nothing to set.
 On another machine: `NIDS_SENSOR_KEY=$(python -m utils.sensor_keys show host)`.
 The published default `sensor-key-change-me-in-production` is refused outright.
-Setting `NIDS_SENSOR_KEY` on the server still works (one shared key, full
-rights) for anyone who already deployed that way; startup says so.
+One shared key for every sensor is available as `NIDS_SHARED_SENSOR_KEY` on the
+server (see the 2026-12-11 changes below).
+
+### Changed 2026-12-11: four gaps in the sensor keys
+
+1. **One variable, two meanings.** `NIDS_SENSOR_KEY` was both a sensor's own key
+   (read ahead of the key file) and, on the server, an all-rights shared key that
+   could vouch for logins. Set on the server's machine, every local sensor then
+   ran with the all-rights key. Now `NIDS_SENSOR_KEY` is only ever a sensor's own
+   key: the server refuses it and warns at startup. The optional shared key is
+   `NIDS_SHARED_SENSOR_KEY`; it may send every sensor's alert types but can
+   **not** vouch for SSH logins (only the host sensor's own key can).
+2. **Rotate one sensor.** `python -m utils.sensor_keys rotate <ml|host|cloud>`
+   replaces that key only. A running `main.py` notices the file changed on the
+   next sensor request; the old key is refused from then on, no restart.
+3. **Owner-only on Windows.** `chmod 0600` only toggles read-only there, so the
+   key file inherited the folder's permissions. It now gets an explicit ACL
+   (inheritance removed, full control for the current user only). An existing
+   file is tightened on the next start.
+4. **One key file per installation.** The path was relative to the working
+   directory, so starting `main.py` from another folder silently created a second
+   set of keys and every local sensor got 401. It is now anchored to the project
+   folder (`NIDS_SENSOR_KEYS` still moves it).
 
 **Transport.** The dashboard and `/alert` are served over TLS with a self-signed
 certificate made on first start (`tls/`). Its SHA-256 fingerprint is printed at

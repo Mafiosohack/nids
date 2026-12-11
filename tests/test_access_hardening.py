@@ -340,13 +340,15 @@ class TestSensorScopes(unittest.TestCase):
 
 @unittest.skipUnless(SCAPY, "main.py needs scapy")
 class TestOperatorChosenSharedKey(unittest.TestCase):
-    def test_a_private_NIDS_SENSOR_KEY_keeps_working(self):
-        """Usability: deployments that already set their own shared key must
-        not break on upgrade. It is a secret the operator chose, not the
-        published default, so it keeps full sensor rights."""
+    def test_a_private_shared_key_keeps_working(self):
+        """Usability: an operator may still choose one shared key. It is a
+        secret they chose, not the published default, so it may send every
+        sensor's alert types. Since 2026-12-11 it is read from
+        NIDS_SHARED_SENSOR_KEY (NIDS_SENSOR_KEY is a sensor's own key) and it
+        cannot vouch for logins - see test_sensor_key_fixes.py."""
         from apiharness import LiveServer
         key = "operator-chosen-shared-key-0123456789"
-        with LiveServer(env={"NIDS_SENSOR_KEY": key}) as srv:
+        with LiveServer(env={"NIDS_SHARED_SENSOR_KEY": key}) as srv:
             r = srv.post("/alert", {"src": "192.168.56.50", "alert_type": "SSH Login",
                                     "dst": "192.168.56.101", "severity": "medium",
                                     "message": "m"},

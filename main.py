@@ -247,10 +247,13 @@ BASELINE_MIN_COUNT      = 20     # ignore trivially small buckets (noise floor)
 # default. That key let anyone forge any alert - including an "SSH Login" that
 # silenced shell detection between two hosts - so it is refused outright now.
 SENSOR_KEYS_PATH = Path(sensor_keys.DEFAULT_PATH)
-# name -> key, filled at startup. "legacy" appears only when the operator set
-# their own NIDS_SENSOR_KEY, so existing deployments keep working.
+# name -> key, filled at startup and REPLACED (never mutated) on reload, so a
+# request thread iterating it never sees it change size. "shared" appears only
+# when the operator set NIDS_SHARED_SENSOR_KEY.
 _SENSOR_KEYS: Dict[str, str] = {}
-LEGACY_SENSOR = "legacy"
+_SENSOR_KEYS_MTIME: Optional[int] = None
+_SENSOR_KEYS_LOCK = threading.Lock()
+SHARED_SENSOR = "shared"
 
 # Initial admin password, used ONLY to seed a brand-new DB.
 #
@@ -2167,41 +2170,99 @@ def require_permission(permission: str):
     return _check
 
 
-def load_sensor_keys() -> None:
-    """Fill _SENSOR_KEYS: the generated per-sensor keys, plus the operator's own
-    NIDS_SENSOR_KEY if they set one (never the published default)."""
-    _SENSOR_KEYS.clear()
-    created = not SENSOR_KEYS_PATH.exists()
+def _key_file_mtime() -> Optional[int]:
     try:
-        _SENSOR_KEYS.update(sensor_keys.load_or_create(SENSOR_KEYS_PATH))
+        return SENSOR_KEYS_PATH.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _shared_sensor_key() -> Optional[str]:
+    """The operator's optional all-sensor key, from NIDS_SHARED_SENSOR_KEY.
+
+    It used to be read from NIDS_SENSOR_KEY - the same variable a sensor reads
+    as "my own key", ahead of the key file. Set on the server's machine, that
+    made every local sensor run with the all-rights key without anyone choosing
+    it. The two meanings now have two names."""
+    shared = os.environ.get(sensor_keys.ENV_SHARED_KEY, "").strip()
+    if shared and shared == sensor_keys.PUBLIC_DEFAULT_KEY:
+        print(f"[SENSORS][WARN] {sensor_keys.ENV_SHARED_KEY} is set to the key "
+              "published in this repository. It is refused.")
+        return None
+    return shared or None
+
+
+def load_sensor_keys() -> None:
+    """Fill _SENSOR_KEYS: the generated per-sensor keys, plus the operator's
+    own NIDS_SHARED_SENSOR_KEY if they set one (never the published default)."""
+    global _SENSOR_KEYS, _SENSOR_KEYS_MTIME
+    created = not SENSOR_KEYS_PATH.exists()
+    keys: Dict[str, str] = {}
+    try:
+        keys.update(sensor_keys.load_or_create(SENSOR_KEYS_PATH))
     except (OSError, ValueError) as e:
         print(f"[SENSORS][ERROR] Cannot read/create {SENSOR_KEYS_PATH}: {e}. "
               f"Sensors will be refused until this is fixed.")
-    if created and _SENSOR_KEYS:
+    if created and keys:
         print(f"[SENSORS] Created {SENSOR_KEYS_PATH} with one key per sensor "
-              f"({', '.join(_SENSOR_KEYS)}). Sensors on this machine use it "
+              f"({', '.join(keys)}). Sensors on this machine use it "
               f"automatically. For a sensor on another machine, set "
               f"NIDS_SENSOR_KEY there to:  python -m utils.sensor_keys show <name>")
-    legacy = os.environ.get(sensor_keys.ENV_KEY, "").strip()
-    if legacy and legacy == sensor_keys.PUBLIC_DEFAULT_KEY:
-        print("[SENSORS][WARN] NIDS_SENSOR_KEY is set to the key published in this "
-              "repository. It is refused. Unset it; sensors on this machine pick up "
-              "their own keys automatically.")
-    elif legacy:
-        _SENSOR_KEYS[LEGACY_SENSOR] = legacy
-        print("[SENSORS] Accepting your NIDS_SENSOR_KEY as a shared key with every "
-              "sensor's rights. Per-sensor keys (sensor_keys.json) are narrower: a "
-              "leaked one can only send that sensor's alert types.")
+    if os.environ.get(sensor_keys.ENV_KEY, "").strip():
+        print(f"[SENSORS][WARN] {sensor_keys.ENV_KEY} is set on the server. It is a "
+              f"SENSOR's own key and the server does not accept it - and every "
+              f"sensor started from this environment will send it instead of its "
+              f"own key from {SENSOR_KEYS_PATH.name}. Unset it here. For one key "
+              f"with every sensor's rights, set {sensor_keys.ENV_SHARED_KEY}.")
+    shared = _shared_sensor_key()
+    if shared:
+        keys[SHARED_SENSOR] = shared
+        print(f"[SENSORS] Accepting {sensor_keys.ENV_SHARED_KEY} as a shared key "
+              "for every sensor's alert types. It cannot vouch for SSH logins - "
+              "only the host sensor's own key can. Per-sensor keys are narrower.")
+    with _SENSOR_KEYS_LOCK:
+        _SENSOR_KEYS = keys
+        _SENSOR_KEYS_MTIME = _key_file_mtime()
+
+
+def _reload_sensor_keys_if_changed() -> None:
+    """Pick up `python -m utils.sensor_keys rotate <name>` without a restart.
+    One stat() per sensor request; the file is re-read only when it changed."""
+    global _SENSOR_KEYS, _SENSOR_KEYS_MTIME
+    mtime = _key_file_mtime()
+    if mtime is None or mtime == _SENSOR_KEYS_MTIME:
+        return
+    with _SENSOR_KEYS_LOCK:
+        if mtime == _SENSOR_KEYS_MTIME:
+            return
+        try:
+            with open(SENSOR_KEYS_PATH, encoding="utf-8") as fh:
+                on_disk = (json.load(fh) or {}).get("sensors") or {}
+        except (OSError, ValueError) as e:
+            print(f"[SENSORS][WARN] {SENSOR_KEYS_PATH} changed but cannot be read "
+                  f"({e}); keeping the keys already loaded.")
+            return
+        keys = {n: k for n, k in on_disk.items()
+                if n in sensor_keys.SENSOR_SCOPES and k}
+        if SHARED_SENSOR in _SENSOR_KEYS:
+            keys[SHARED_SENSOR] = _SENSOR_KEYS[SHARED_SENSOR]
+        _SENSOR_KEYS = keys
+        _SENSOR_KEYS_MTIME = mtime
+    print(f"[SENSORS] Reloaded sensor keys from {SENSOR_KEYS_PATH.name} "
+          f"(rotated key in effect).")
 
 
 def sensor_scope(sensor: str) -> frozenset:
-    if sensor == LEGACY_SENSOR:
+    if sensor == SHARED_SENSOR:
         return frozenset().union(*sensor_keys.SENSOR_SCOPES.values())
     return sensor_keys.SENSOR_SCOPES.get(sensor, frozenset())
 
 
 def sensor_may_vouch_for_logins(sensor: str) -> bool:
-    return sensor == LEGACY_SENSOR or sensor in sensor_keys.SESSION_AUTHORITIES
+    # The shared key is deliberately NOT a session authority: vouching for a
+    # login silences shell detection for that pair, so only the one sensor
+    # that reads auth.log may do it, with its own key.
+    return sensor in sensor_keys.SESSION_AUTHORITIES
 
 
 def require_sensor(request: Request) -> str:
@@ -2210,6 +2271,7 @@ def require_sensor(request: Request) -> str:
     it to that sensor's scope. Intentionally does NOT accept user tokens, to
     keep sensor access completely separate from human access.
     """
+    _reload_sensor_keys_if_changed()
     name = sensor_keys.identify(request.headers.get("X-Sensor-Key", ""), _SENSOR_KEYS)
     if name:
         return name
