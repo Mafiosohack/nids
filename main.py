@@ -254,17 +254,23 @@ LEGACY_SENSOR = "legacy"
 
 # Initial admin password, used ONLY to seed a brand-new DB.
 #
-# There used to be a hardcoded default here ("nids@admin123"). A default that
-# lives in a public repository is not a default, it is a published credential:
-# every deployment that did not override it shipped with a password anyone could
-# read off GitHub. A copy of this project's own user DB, seeded with exactly that
-# password, is still reachable in this repo's git history.
+# TESTING PHASE - deliberate, owner decision (2026-12-11): the admin account is
+# seeded with a STATIC password, admin / nids@admin123, so the lab can be
+# rebuilt, scripted and tested without hunting for a one-time random password.
+# NIDS_ADMIN_PASSWORD overrides it. It is still stored PBKDF2-hashed.
 #
-# So: when NIDS_ADMIN_PASSWORD is unset we now generate a random one per
-# deployment and print it once at startup. Nothing publicly known can log in.
-# Set NIDS_ADMIN_PASSWORD if you want to choose it yourself (recommended for
-# anything scripted, since the generated one is only ever shown once).
-ADMIN_SEED_PASSWORD = os.environ.get("NIDS_ADMIN_PASSWORD") or None
+# This password is published in this repository. Before any non-lab
+# deployment, replace it (set NIDS_ADMIN_PASSWORD, or change it with
+# POST /auth/change-password) - tracked in docs/FOLLOWUPS.md.
+STATIC_TESTING_ADMIN_PASSWORD = "nids@admin123"
+
+
+def admin_seed_password(env=None) -> str:
+    env = os.environ if env is None else env
+    return env.get("NIDS_ADMIN_PASSWORD") or STATIC_TESTING_ADMIN_PASSWORD
+
+
+ADMIN_SEED_PASSWORD = admin_seed_password()
 
 # Password hashing (PBKDF2-HMAC-SHA256). Stdlib only; salted + iterated.
 PBKDF2_ITERATIONS = 200_000
@@ -429,44 +435,18 @@ def init_db():
         # Seed admin only if no users exist yet.
         count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if count == 0:
-            generated = ADMIN_SEED_PASSWORD is None
-            password = ADMIN_SEED_PASSWORD or _generate_admin_password()
+            password = ADMIN_SEED_PASSWORD or STATIC_TESTING_ADMIN_PASSWORD
             conn.execute(
                 "INSERT INTO users (username, password, role, created_at) VALUES (?,?,?,?)",
                 ("admin", _hash_password(password), "admin",
                  datetime.now().isoformat()),
             )
-            if generated:
-                # Shown ONCE. Only the PBKDF2 hash is stored, so this cannot be
-                # recovered later — if it is missed, delete the DB and restart,
-                # or set NIDS_ADMIN_PASSWORD and do the same.
-                banner = "=" * 68
-                safe_print(f"\n{banner}")
-                safe_print("  ADMIN ACCOUNT CREATED - THIS PASSWORD IS SHOWN ONLY ONCE")
-                safe_print(banner)
-                safe_print(f"    username: admin")
-                safe_print(f"    password: {password}")
-                safe_print(banner)
-                safe_print("  Randomly generated because NIDS_ADMIN_PASSWORD was not set,")
-                safe_print("  so that no deployment ships with a password published in")
-                safe_print("  this repository. Save it now, then change it with")
-                safe_print("  POST /auth/change-password.")
-                safe_print("  Lost it? Delete nids_users.db and restart to re-seed.")
-                safe_print(f"{banner}\n")
+            if password == STATIC_TESTING_ADMIN_PASSWORD:
+                safe_print("[AUTH] Seeded admin with the static TESTING password "
+                           "(admin / nids@admin123). Replace it before any non-lab "
+                           "deployment - see docs/FOLLOWUPS.md.")
             else:
                 print("[AUTH] Seeded admin from NIDS_ADMIN_PASSWORD.")
-
-
-def _generate_admin_password(length: int = 20) -> str:
-    """A readable, high-entropy seed password.
-
-    `secrets.choice` over an alphabet with the visually ambiguous characters
-    removed (0/O, 1/l/I) — this gets read off a terminal and retyped, and a
-    password that cannot be transcribed reliably gets replaced by a weak one.
-    20 chars of this alphabet is ~115 bits.
-    """
-    alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    return "".join(secrets.choice(alphabet) for _ in range(length))
 
 
 def _hash_password(password: str) -> str:

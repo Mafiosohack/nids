@@ -75,6 +75,14 @@ can be transcribed) and prints it **once** at startup. Only the PBKDF2-HMAC-SHA2
 hash (200k iterations) is stored, so it cannot be recovered afterwards — if you
 miss it, delete `nids_users.db` and restart.
 
+## Changed 2026-12-11: static admin password again, for the testing phase
+
+By owner decision the seed is back to the static `nids@admin123` while the
+project is in testing (`NIDS_ADMIN_PASSWORD` still overrides it; storage stays
+PBKDF2). Everything above about published credentials still applies: this is
+acceptable on an isolated lab network only. Replacing it is a before-production
+item in `docs/FOLLOWUPS.md`.
+
 ## Changed 2026-10-31: one key per sensor, and TLS by default
 
 The section that used to stand here said the shared sensor key "only" let

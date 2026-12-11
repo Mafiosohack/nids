@@ -84,32 +84,19 @@ machine need no setup (they pin `tls/nids-cert.pem` and read their own key from
 `NIDS_TLS_FINGERPRINT` and `NIDS_SENSOR_KEY` lines main.py prints. Plain HTTP is
 still available with `NIDS_INSECURE_HTTP=1`. Details: [docs/SECURITY.md](docs/SECURITY.md).
 
-An `admin` account is seeded on first run
-with a **randomly generated password, printed once to the console**:
-
-```
-====================================================================
-  ADMIN ACCOUNT CREATED - THIS PASSWORD IS SHOWN ONLY ONCE
-====================================================================
-    username: admin
-    password: <20 random characters>
-====================================================================
-```
-
-Save it before the terminal scrolls. Only the PBKDF2 hash is stored, so it cannot
-be recovered afterwards — if you lose it, delete `nids_users.db` and restart to
-re-seed. To choose the password yourself (recommended for anything scripted):
+An `admin` account is seeded on first run with the **static testing password
+`admin` / `nids@admin123`** (stored PBKDF2-hashed). To choose a different one:
 
 ```powershell
 $env:NIDS_ADMIN_PASSWORD = "<your password>"    # before the first run
 ```
 
-> **Why random rather than a documented default?** A default password in a public
-> repository is a published credential — every deployment that didn't override it
-> could be logged into by anyone who read the README. This project shipped with
-> one (`nids@admin123`) until 2026-08-11, and a copy of its own user DB seeded
-> with that password is still reachable in this repo's git history. Randomising
-> per deployment removes the class of problem. See `docs/SECURITY.md`.
+> **Testing phase only.** The static password is a deliberate choice for this
+> lab phase (easy rebuilds and scripted tests). It is published in this
+> repository, so anyone who reads it can log in to a deployment that keeps it.
+> **Before any non-lab deployment** set `NIDS_ADMIN_PASSWORD` (or change it with
+> `POST /auth/change-password`). Tracked in `docs/FOLLOWUPS.md`; background in
+> `docs/SECURITY.md`.
 
 #### Capture interface (`NIDS_IFACE`)
 
