@@ -311,6 +311,15 @@ See `GET /incidents`, the dashboard's **Correlated Incidents** panel, and
 [`docs/CORRELATION_DIAGNOSIS.md`](docs/CORRELATION_DIAGNOSIS.md) for what the
 previous engine did and why its output looked arbitrary.
 
+**Entity graph (cross-entity chains).** Grouping by source IP cannot see an
+attack that moves *between* hosts. A second layer, `detection/graph/`, builds a
+windowed graph of the entities in published alerts. It raises **Pivot Chain**
+(X reaches internal host Y, then Y starts acting like a foothold) and **Fan-In**
+(several sources converge on one target). It starts in shadow mode
+(`NIDS_GRAPH_MODE=shadow`: decide and log, publish nothing). Query it with
+`GET /graph/entity/<ip>`. Details, settings and rollout:
+[`docs/GRAPH_CORRELATION.md`](docs/GRAPH_CORRELATION.md).
+
 ### Alert retention
 
 CRITICAL/HIGH are kept indefinitely; MEDIUM 24 h, LOW 6 h, INFO 1 h. Identical
@@ -323,6 +332,8 @@ at `GET /alerts/retention`, so nothing disappears silently.
 | Endpoint | Purpose |
 |---|---|
 | `GET /incidents` | correlated incidents (the one kill-chain engine) + the grouping rules in force |
+| `GET /graph/entity/{ip}?hops=2` | entity-graph neighbourhood in the window, matching cross-entity chains, and their alerts |
+| `GET /graph/stats` | entity-graph size, counters and eviction policy |
 | `GET /alerts/summary` | stat-card counts over the whole store, by severity and triage status |
 | `GET /alerts?triage=new` | the review queue (`new` / `confirmed` / `false_positive` / `resolved`) |
 | `POST /alerts/triage` | analyst+: record a verdict on alert ids; admin may also suppress the (rule, source) pair |

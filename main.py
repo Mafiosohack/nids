@@ -51,6 +51,7 @@ except ImportError:
 # Detection logic lives in `detection/` — pure, clock-injectable, unit-tested.
 # This file is the wiring layer: capture in, HTTP out.
 from detection.findings import Finding
+from detection.graph import GraphCorrelator, GraphSettings
 from detection.pipeline import DetectionPipeline, PipelineConfig
 from detection.reassembly import ScapyDefragmenter
 from detection.response import playbook as response_playbook
@@ -764,6 +765,38 @@ def db_query_alert_history(status: str = "all",
     return total, out
 
 
+def _alert_rows(rows) -> List[Dict]:
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["details"] = json.loads(d.get("details") or "{}")
+        except (ValueError, TypeError):
+            d["details"] = {}
+        out.append(d)
+    return out
+
+
+def db_alerts_since(ts: float) -> List[Dict]:
+    """Rows last seen at or after `ts` (created_at moves on every repeat), for
+    the graph rebuild. Uses idx_alerts_created. Keeps created_at, which the
+    graph replays as the last-seen time."""
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM alerts WHERE created_at >= ? ORDER BY id",
+                            (ts,)).fetchall()
+    return _alert_rows(rows)
+
+
+def db_get_alerts(ids: List[int]) -> List[Dict]:
+    if not ids:
+        return []
+    marks = ",".join("?" * len(ids))
+    with get_db() as conn:
+        rows = conn.execute(f"SELECT * FROM alerts WHERE id IN ({marks}) ORDER BY id",
+                            list(ids)).fetchall()
+    return _alert_rows(rows)
+
+
 def db_max_alert_id() -> int:
     with get_db() as conn:
         row = conn.execute("SELECT MAX(id) FROM alerts").fetchone()
@@ -1179,6 +1212,13 @@ def _on_published_alert(alert: Dict) -> None:
     safe_print(f"[{alert['severity'].upper():8s}] "
                f"{alert.get('rule_id') or alert['type']} -> {alert['message']}")
 
+    # Entity-graph layer: consumes what the pipeline published, after it is
+    # persisted. Its failures are logged, never raised into the capture path.
+    try:
+        GRAPH.on_alert(alert)
+    except Exception as e:
+        safe_print(f"[GRAPH][WARN] could not ingest alert {alert.get('id')}: {e!r}")
+
 
 _alert_id_lock = threading.Lock()
 _alert_id_counter = [0]
@@ -1211,6 +1251,10 @@ _repeat_pending: Dict[int, Tuple[int, float]] = {}   # id -> (count, wall time s
 
 def _on_repeat_alert(rec: Dict) -> None:
     """Called by the pipeline when a finding folds into an existing alert."""
+    try:
+        GRAPH.on_repeat(rec)            # keeps the entities alive; no new alert id
+    except Exception as e:
+        safe_print(f"[GRAPH][WARN] could not apply repeat of {rec.get('id')}: {e!r}")
     try:
         aid, count = rec["id"], int(rec.get("count") or 1)
         now = time.monotonic()
@@ -1416,6 +1460,41 @@ def detect_udp_amplification(src: str, dst: str, dst_port: int, pkt_len: int):
 def is_internal(ip: str) -> bool:
     """True if an IP belongs to our network (RFC1918 / configured prefixes)."""
     return ip.startswith(INTERNAL_PREFIXES)
+
+
+# ─────────────────────────────────────────────
+#  ENTITY-GRAPH CORRELATION (detection/graph)
+# ─────────────────────────────────────────────
+# Cross-entity chains (pivot, fan-in) over a sliding window, built from the
+# alerts the pipeline publishes. Runs BESIDE the per-source CorrelationEngine,
+# not instead of it. NIDS_GRAPH_MODE=shadow (default) decides chains but only
+# logs them; =emit publishes them. All knobs: detection/graph/settings.py.
+def _emit_graph_chain(chain, severity: str, gated: bool) -> None:
+    publish_finding(Finding(
+        rule_id=chain.rule_id, src=chain.src, dst=chain.dst, protocol="Multiple",
+        message=chain.description + (" [every step forgeable - downgraded]" if gated else ""),
+        details=dict(chain.details(), gated=gated),
+        severity_override=severity,
+    ))
+
+
+def build_graph(shadow_log: Optional[str] = None) -> GraphCorrelator:
+    settings = GraphSettings.from_env(default_window=CORRELATION_WINDOW_SEC)
+    if shadow_log is not None:
+        settings.shadow_log = shadow_log
+    return GraphCorrelator(settings, is_internal=is_internal,
+                           resolve=lambda name: HOST_ADDRESSES.get(name),
+                           emit=_emit_graph_chain)
+
+
+GRAPH = build_graph()
+
+
+def rebuild_graph() -> Dict:
+    """Rebuild the graph from the alerts table: every row last seen inside the
+    graph's retention horizon (indexed on created_at)."""
+    since = time.time() - GRAPH.horizon_sec
+    return GRAPH.replay(db_alerts_since(since))
 
 
 def _prune(timestamps: list, window: float, now: float) -> list:
@@ -2642,6 +2721,7 @@ def status(session: dict = Depends(require_auth)):
         # under-report the attack.
         "alerts_represented": PIPELINE.alerts.total_alerts_represented,
         "incidents":        PIPELINE.correlator.incident_count(),
+        "graph":            GRAPH.stats(),
         "uptime_seconds":   uptime,
         "interface":        NETWORK_INTERFACE or "auto",
         "sniffer_error":    system_stats["sniffer_error"],
@@ -2975,6 +3055,35 @@ def alert_retention(session: dict = Depends(require_permission("view_alerts"))):
     }
 
 
+@app.get("/graph/entity/{entity}", tags=["Alerts"])
+def graph_entity(
+    entity: str,
+    hops: int = Query(2, ge=1, le=10),
+    include_alerts: bool = Query(True),
+    session: dict = Depends(require_permission("view_alerts")),
+):
+    """Entity-graph correlation query: the N-hop neighbourhood of one IP inside
+    the graph window, the cross-entity chains it currently matches, and (by
+    default) the full alerts involved. hops is capped by NIDS_GRAPH_MAX_HOPS."""
+    try:
+        result = GRAPH.query(entity, hops)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if include_alerts:
+        ids = result["alert_ids"]
+        live = {i: PIPELINE.alerts.get(i) for i in ids}
+        missing = [i for i, a in live.items() if a is None]
+        found = {a["id"]: a for a in db_get_alerts(missing)} if missing else {}
+        result["alerts"] = [live.get(i) or found[i] for i in ids
+                            if live.get(i) or i in found]
+    return result
+
+
+@app.get("/graph/stats", tags=["Alerts"])
+def graph_stats(session: dict = Depends(require_permission("view_alerts"))):
+    return GRAPH.stats()
+
+
 @app.get("/incidents", tags=["Alerts"])
 def get_incidents(
     limit: int = Query(50, ge=1, le=500),
@@ -3079,6 +3188,7 @@ def clear_alerts(session: dict = Depends(require_permission("delete_alerts"))):
         system_stats["alerts_generated"] = 0
     PIPELINE.clear_alerts()     # alerts + incidents only; learned baselines stay
     db_clear_alerts()
+    GRAPH.clear()               # built from those alerts, so it goes with them
     with pc_lock:
         _recent_pc_alerts.clear()
     with _alert_id_lock:
@@ -3287,6 +3397,17 @@ def on_startup():
 
     load_sensor_keys()
 
+    # Entity graph: rebuilt from the alerts table, then kept current by the
+    # pipeline's on_alert / on_repeat hooks and swept on a timer.
+    try:
+        summary = rebuild_graph()
+        GRAPH.start_sweeper()
+        g = GRAPH.settings
+        print(f"[GRAPH] mode={g.mode} window={g.window_sec:g}s "
+              f"policy={GRAPH.policy.name} rebuilt={summary}")
+    except Exception as e:
+        safe_print(f"[GRAPH][WARN] Could not rebuild the entity graph: {e!r}")
+
     load_host_profiles()
     threading.Thread(target=_profile_saver_worker, daemon=True,
                      name="profile-saver").start()
@@ -3315,6 +3436,7 @@ def on_shutdown():
     """Take a final snapshot of what the sensor learned this run."""
     _repeat_flusher_stop.set()
     flush_repeat_writes()
+    GRAPH.stop()
     _profile_saver_stop.set()
     if save_host_profiles():
         print(f"[PROFILES] Saved {PIPELINE.profiles.stats()['hosts']} host "

@@ -413,6 +413,27 @@ _RULES: List[Rule] = [
          "that the attacker is inside and operating.",
          discriminators=("incident_id", "kill_chain", "stage_count")),
 
+    # Entity-graph layer (detection/graph). Cross-entity chains the per-source
+    # engine above cannot see by design. Correlation tier: never fed back into
+    # either engine, never suppressed directly (suppress a member rule).
+    Rule("GRAPH_PIVOT_CHAIN", "Pivot Chain", "critical", TIER_CORRELATION,
+         None, None, None,
+         "One source reached an internal host (reconnaissance, credential access "
+         "or initial access) and that host then showed post-access behaviour of "
+         "its own - lateral movement, C2, staging, exfiltration, a new listening "
+         "port - inside one graph window. The internal host is now a foothold. "
+         "Raised once per window per (source, pivot host).",
+         discriminators=("pattern", "entities", "stages", "alert_ids",
+                         "suppression_key")),
+
+    Rule("GRAPH_FAN_IN", "Fan-In Attack", "high", TIER_CORRELATION,
+         None, None, None,
+         "Several distinct sources ran reconnaissance, credential attacks or "
+         "access attempts against one target inside one graph window. Raised "
+         "once per window per target.",
+         discriminators=("pattern", "entities", "source_count", "alert_ids",
+                         "suppression_key")),
+
     # ── ML sensor ────────────────────────────────────────────────────────────
     Rule("ML_FLOW_ANOMALY", "ML Anomaly", "medium", TIER_ML, None, None, None,
          "Flow classified as attack by the CIC-IDS2017 model in live_ids_v2.py.",

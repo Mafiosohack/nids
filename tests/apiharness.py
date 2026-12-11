@@ -52,6 +52,12 @@ class LiveServer:
         self._old_env = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         main.PIPELINE.reset()
+        # The entity graph reads its settings from the environment, so build
+        # one per server (env applied above), logging into the temp dir.
+        if hasattr(main, "build_graph"):
+            self._saved["GRAPH"] = main.GRAPH
+            main.GRAPH = main.build_graph(
+                shadow_log=os.path.join(self.tmp, "graph_shadow.jsonl"))
 
         cfg = uvicorn.Config(main.app, host="127.0.0.1", port=0, log_level="error")
         self.server = uvicorn.Server(cfg)
@@ -69,6 +75,8 @@ class LiveServer:
     def __exit__(self, *exc):
         self.server.should_exit = True
         self.thread.join(timeout=10)
+        if hasattr(self.main, "GRAPH"):
+            self.main.GRAPH.stop()          # closes the shadow log before rmtree
         for k, v in self._saved.items():
             setattr(self.main, k, v)
         for k, v in self._old_env.items():
