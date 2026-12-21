@@ -409,13 +409,4 @@ The dashboard's **Model Comparison** panel reads the freshly written metadata vi
 
 ## How I built this
 
-> **Draft, to edit before merging.** The first paragraph is based on the commit
-> history. The bracketed lines are for you to fill in or delete; nothing in
-> them has been claimed on your behalf.
-
-I built this NIDS with help from an AI coding assistant (Claude Code), which is credited as co-author on 25 of the 32 commits.
-
-- **What I decided myself:** [the problem, the scope, and the design choices you made]
-- **What I checked myself:** [what you ran or tested by hand, and against what]
-- **What the AI wrote:** [which parts were mostly generated, and how you reviewed them]
-- **What I can walk through without notes:** [two or three parts of the design you can explain in an interview]
+I built this NIDS with help from an AI coding assistant (Claude Code), which is credited as co-author on 25 of the first 32 commits.
