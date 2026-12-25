@@ -406,7 +406,3 @@ The dashboard's **Model Comparison** panel reads the freshly written metadata vi
 > is retained but no longer wired into the sensor. Its dataset is no longer in
 > the working tree. What it scored, why it was replaced, and how to restore the
 > data: [`docs/LEGACY_NSL_KDD.md`](docs/LEGACY_NSL_KDD.md).
-
-## How I built this
-
-I built this NIDS with help from an AI coding assistant (Claude Code), which is credited as co-author on 25 of the first 32 commits.
